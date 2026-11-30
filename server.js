@@ -1,14 +1,84 @@
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
 const PORT = 3000;
 const DIR = __dirname;
+const INVITE_CODE = 'VDTPngkffd';
 
-const server = http.createServer((req, res) => {
-  let reqPath = decodeURIComponent(req.url.split('?')[0]);
-  if (reqPath === '/' || reqPath === '') reqPath = '/index.html';
-  const filePath = path.join(DIR, reqPath);
+// Cache discord stats for 15 seconds to avoid rate limiting
+let cachedStats = {
+  members: 539,
+  online: 52,
+  target: 1000,
+  guildName: 'Marvcord',
+  updatedAt: Date.now()
+};
+
+function fetchDiscordStats() {
+  return new Promise((resolve) => {
+    // If cache is fresh (< 15s), return it
+    if (Date.now() - cachedStats.updatedAt < 15000 && cachedStats.members) {
+      return resolve(cachedStats);
+    }
+
+    const options = {
+      hostname: 'discord.com',
+      path: `/api/v10/invites/${INVITE_CODE}?with_counts=true`,
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+      }
+    };
+
+    const req = https.request(options, (res) => {
+      let data = '';
+      res.on('data', chunk => data += chunk);
+      res.on('end', () => {
+        try {
+          const json = JSON.parse(data);
+          if (json.approximate_member_count) {
+            cachedStats = {
+              members: json.approximate_member_count,
+              online: json.approximate_presence_count || 52,
+              target: 1000,
+              guildName: json.guild ? json.guild.name : 'Marvcord',
+              updatedAt: Date.now()
+            };
+          }
+        } catch (e) {
+          console.error('Failed to parse Discord stats:', e.message);
+        }
+        resolve(cachedStats);
+      });
+    });
+
+    req.on('error', (e) => {
+      console.error('Error fetching Discord stats:', e.message);
+      resolve(cachedStats);
+    });
+
+    req.end();
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlParts = req.url.split('?');
+  const reqPath = decodeURIComponent(urlParts[0]);
+
+  // Live Discord Stats API
+  if (reqPath === '/api/discord-stats') {
+    const stats = await fetchDiscordStats();
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-cache'
+    });
+    return res.end(JSON.stringify(stats));
+  }
+
+  let filePath = path.join(DIR, reqPath === '/' || reqPath === '' ? '/index.html' : reqPath);
 
   if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
     const ext = path.extname(filePath).toLowerCase();
